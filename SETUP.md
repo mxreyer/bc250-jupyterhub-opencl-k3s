@@ -206,9 +206,9 @@ mismatch.
   login here is arbitrary code execution on the box. Tailscale gives every
   client HTTPS and device identity for free, so there is no LAN path.
 
-  Besides Traefik, what listens on the LAN is k3s itself (the API server on `:6443`,
-  the kubelet on `:10250`; both require authentication) and whatever
-  the host runs (e.g. `sshd`). Firewall those as you see fit.
+  Besides Traefik, what listens on the LAN is k3s itself (the API server on
+  `:6443`, the kubelet on `:10250`; both require authentication) and
+  whatever the host runs (e.g. `sshd`). Firewall those as you see fit.
 - **Persistent Hub state.** A **PersistentVolumeClaim** requests durable disk;
   k3s's `local-path` provisioner satisfies it with a directory on the node.
   `hub-state` holds the SQLite DB (user table + bcrypt credentials) and the
