@@ -24,7 +24,7 @@ There is a **write-up** of the whole project: [From mining board to multi-user M
                     AsRock BC-250  ·  Fedora 44  ·  amdgpu  ·  Mesa rusticl on radeonsi
  ┌───────────────────────────────────────────────────────────────────────────────────────┐
  │                                                                                       │
- │   LAN  ──────✕  nothing listens for the Hub (no Ingress, Traefik disabled)            │
+ │   LAN  ──────✕  no route to the Hub (no Ingress; Traefik on :80 answers 404)          │
  │                                                                                       │
  │                                                ┌──────────────────────────┐           │
  │   tailnet ──HTTPS(:443)──▶  tailscale  ──────▶  hub pod                   │           │
@@ -46,15 +46,15 @@ There is a **write-up** of the whole project: [From mining board to multi-user M
  │                                 ▼                                                     │
  │                   /dev/dri/renderD128  ──▶  GPU (gfx1013)                             │
  │                                                                                       │
- │   k3s bundled: CoreDNS · local-path provisioner · metrics-server (Traefik disabled)   │
+ │   k3s bundled: CoreDNS · Traefik · local-path provisioner · metrics-server            │
  └───────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 - **Tailnet** clients hit the in-pod Tailscale sidecar over HTTPS; it
   terminates TLS and forwards to the Hub on loopback. This is the only way
   in: the Hub's proxy binds `127.0.0.1`, the `hub` Service carries only the
-  cluster-internal Hub API, there is no Ingress, and k3s's Traefik is
-  disabled. Why there is no LAN path:
+  cluster-internal Hub API, and there is no Ingress. Why there is no LAN
+  path:
   [SETUP.md step 5](SETUP.md#5-the-objects-k8sjupyterhub).
 - The **Hub** spawns a **per-user pod + PVC** on login.
 - Each per-user pod **requests the GPU** as `devic.es/dri`, handed over by the
@@ -94,7 +94,7 @@ One pass, built bottom-up with a check after each layer:
 
 | Step | Result |
 | ---- | ------ |
-| 1-2 | k3s installed (Traefik disabled); Hub and notebook images built |
+| 1-2 | k3s installed; Hub and notebook images built |
 | 3 | The notebook image reaches the GPU under plain Docker |
 | 4 | The device plugin advertises the GPU to Kubernetes |
 | 5-7 | JupyterHub deployed, reachable over Tailscale only; logging in spawns a per-user pod with a persistent disk and idle culling |

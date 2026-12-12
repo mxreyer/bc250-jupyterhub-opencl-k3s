@@ -73,31 +73,13 @@ failure always points at the layer just added:
 ## 1. Install k3s
 
 ```bash
-curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC="--disable=traefik" sh -
+curl -sfL https://get.k3s.io | sh -
 ```
 
 k3s is real, upstream-conformant Kubernetes in one binary. It ships CoreDNS,
-a **local-path** storage provisioner, `metrics-server`, and the **Traefik**
-ingress controller. We turn Traefik off: an ingress controller exists to
-publish Services on the node's `:80`/`:443` to the LAN, and this Hub is
-deliberately not published there (see *Tailnet-only* in step 5). With it
-disabled, nothing k3s runs for the Hub listens on the LAN.
-
-Already installed k3s with Traefik? Disable it in place and k3s removes it
-(if `/etc/rancher/k3s/config.yaml` already has a `disable:` list, add
-`traefik` to it instead of appending a second key):
-
-```bash
-echo 'disable: [traefik]' | sudo tee -a /etc/rancher/k3s/config.yaml
-```
-
-```bash
-sudo systemctl restart k3s
-```
-
-```bash
-sudo kubectl -n kube-system get pods | grep -i traefik   # prints nothing once it's gone
-```
+the **Traefik** ingress controller, a **local-path** storage provisioner, and
+`metrics-server`. This setup doesn't use Traefik (the Hub has no Ingress), but
+it's harmless to leave running for other apps on the box.
 
 ## 2. Build the two images
 
@@ -203,17 +185,19 @@ mismatch.
 - **Tailnet-only, and how that is enforced.** Nothing in `k8s/jupyterhub/`
   opens a port on the node: there is no Ingress, `NodePort`, `hostPort` or
   `LoadBalancer`. The only way in is the Tailscale sidecar, which reaches the
-  Hub's proxy over the pod's own loopback. Three layers make that hold:
+  Hub's proxy over the pod's own loopback. Two layers make that hold:
   1. **The proxy binds `127.0.0.1`.** `c.JupyterHub.bind_url` is
      `http://127.0.0.1:8000`. The sidecar shares the pod's network namespace,
      so it connects; other pods, and a LAN host that adds a route to the pod
      network, get *connection refused*.
   2. **The proxy is not a Service port.** The `hub` Service publishes only
      the Hub API (`:8081`, which user pods must call back to), and only as a
-     cluster-internal `ClusterIP`. There is nothing for an Ingress to point
-     at even if someone wrote one.
-  3. **No ingress controller.** Traefik is disabled at install (step 1), so
-     nothing in k3s listens on the node's `:80`/`:443`.
+     cluster-internal `ClusterIP`, and no Ingress routes to it. There is
+     nothing for an Ingress to point at even if someone wrote one.
+
+  k3s's Traefik still listens on the node's `:80`/`:443`, as it does by
+  default, but with no Ingress rule for the Hub it has no route to it and
+  answers `404`. It stays available for anything else you want to publish.
 
   Why not also serve the LAN over plain HTTP? It would put passwords,
   session cookies and notebook traffic on the LAN unencrypted, put the login
@@ -222,7 +206,7 @@ mismatch.
   login here is arbitrary code execution on the box. Tailscale gives every
   client HTTPS and device identity for free, so there is no LAN path.
 
-  What still listens on the LAN is k3s itself (the API server on `:6443`,
+  Besides Traefik, what listens on the LAN is k3s itself (the API server on `:6443`,
   the kubelet on `:10250`; both require authentication) and whatever
   the host runs (e.g. `sshd`). Firewall those as you see fit.
 - **Persistent Hub state.** A **PersistentVolumeClaim** requests durable disk;
@@ -369,11 +353,11 @@ Then confirm it is **not** on the LAN. From another LAN machine (not on the
 tailnet, or with Tailscale switched off):
 
 ```bash
-curl -sS -m 5 http://<LAN-IP>/hub/login        # refused (or timeout, if firewalld drops it): nothing on :80
+curl -s -o /dev/null -w '%{http_code}\n' http://<LAN-IP>/hub/login   # 404 from Traefik, not the Hub
 ```
 
 ```bash
-curl -sS -m 5 http://<LAN-IP>:8000/hub/login   # same: the proxy is not on the node's ports
+curl -sS -m 5 http://<LAN-IP>:8000/hub/login   # refused or timeout: the proxy is not on the node's ports
 ```
 
 **Break-glass access** (Tailscale down, auth key expired): from the box
@@ -503,9 +487,8 @@ sudo kubectl -n jupyterhub rollout restart deploy/hub
 ./k8s/render.sh
 sudo kubectl apply -f k8s/device-plugin/ -f k8s/jupyterhub/
 
-# check the Hub is still tailnet-only: no ingress anywhere, no traefik
-sudo kubectl get ingress -A
-sudo kubectl -n kube-system get pods | grep -i traefik
+# check the Hub is still tailnet-only: no ingress in its namespace
+sudo kubectl -n jupyterhub get ingress
 
 # GPU sanity from inside a running user pod
 sudo kubectl -n jupyterhub exec jupyter-<user> -- python /tmp/gpu-check.py
