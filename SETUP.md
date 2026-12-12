@@ -91,9 +91,10 @@ stores):
 - **`k8s/jupyterhub/notebook-image/`** — the per-user server: **`FROM
   fedora:45`** (Mesa 26.2 with rusticl, plus Mesa's patched libclc dropped in
   over Fedora's — see that directory's README), torch 2.4.0 CPU, the patched
-  `pytorch_ocl` from
-  [pytorch-gpu-bc250](https://github.com/mxreyer/pytorch-gpu-bc250/blob/main/SETUP.md), `jupyterlab`, and `jupyterhub` for the
-  `jupyterhub-singleuser` launcher.
+  `pytorch_ocl` (`pt_ocl.so` from a
+  [pytorch-dlprim-gfx1013](https://github.com/mxreyer/pytorch-dlprim-gfx1013)
+  release), `jupyterlab`, and `jupyterhub` for the `jupyterhub-singleuser`
+  launcher.
 
 ```bash
 k8s/jupyterhub/image/build.sh
@@ -190,10 +191,10 @@ mismatch.
      `http://127.0.0.1:8000`. The sidecar shares the pod's network namespace,
      so it connects; other pods, and a LAN host that adds a route to the pod
      network, get *connection refused*.
-  2. **The proxy is not a Service port.** The `hub` Service publishes only
-     the Hub API (`:8081`, which user pods must call back to), and only as a
-     cluster-internal `ClusterIP`, and no Ingress routes to it. There is
-     nothing for an Ingress to point at even if someone wrote one.
+  2. **The proxy is not a Service port, and no Ingress exists.** The `hub`
+     Service publishes only the Hub API (`:8081`, which user pods must call
+     back to), as a cluster-internal `ClusterIP`. So there is no Ingress for
+     the Hub, and nothing for one to point at even if someone wrote it.
 
   k3s's Traefik still listens on the node's `:80`/`:443`, as it does by
   default, but with no Ingress rule for the Hub it has no route to it and
@@ -360,17 +361,21 @@ curl -s -o /dev/null -w '%{http_code}\n' http://<LAN-IP>/hub/login   # 404 from 
 curl -sS -m 5 http://<LAN-IP>:8000/hub/login   # refused or timeout: the proxy is not on the node's ports
 ```
 
-**Break-glass access** (Tailscale down, auth key expired): from the box
-itself, `kubectl port-forward` tunnels through the Kubernetes API into the
-pod's loopback, so it works with the proxy bound to `127.0.0.1` and, bound to
-the box's own `localhost`, opens nothing on the LAN:
+**Break-glass access** (Tailscale down, auth key expired): `kubectl
+port-forward` tunnels through the Kubernetes API into the pod's loopback, so
+it reaches the proxy despite the `127.0.0.1` bind. It listens only on the
+box's own `localhost`, so it opens nothing on the LAN:
 
 ```bash
 sudo kubectl -n jupyterhub port-forward deploy/hub 8000:8000
 ```
 
-Then browse `http://localhost:8000` on the box (or over an SSH tunnel:
-`ssh -L 8000:localhost:8000 <box>`).
+From the box (or over `ssh -L 8000:localhost:8000 <box>`), open
+`http://localhost:8000/hub/login`, then `/hub/admin` to approve users or stop
+servers. Notebooks themselves don't work this way: because
+`c.JupyterHub.public_url` is the tailnet URL, the Hub sends browsers there
+for `/` and for logging into a user server. It is for checking and admin
+only.
 
 ## 7. Log in
 
@@ -470,7 +475,7 @@ sudo kubectl -n jupyterhub get pods,pvc
 
 # the only front door (tailnet)
 #   https://<TS_HOSTNAME>.<TS_TAILNET>
-# break-glass from the box itself, opens nothing on the LAN:
+# break-glass from the box itself (login + /hub/admin only), opens nothing on the LAN:
 #   sudo kubectl -n jupyterhub port-forward deploy/hub 8000:8000
 
 # user management (signup/approve/admin) — see "Managing users" above

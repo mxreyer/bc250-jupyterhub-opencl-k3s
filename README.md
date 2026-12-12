@@ -5,8 +5,8 @@
   same machine, one GPU-enabled pod and persistent disk per user.
 - The GPU is handed to **unprivileged** pods by a device plugin.
 - **Tailnet-only.** Access and HTTPS are handled by **Tailscale** as an
-  in-pod sidecar. There is no LAN front door: no Ingress, no ingress
-  controller, and the Hub's proxy binds loopback only.
+  in-pod sidecar. There is no LAN front door: no Ingress routes to the Hub,
+  and the Hub's proxy binds loopback only.
 - **Learn Kubernetes along the way.** This repo contains a walkthrough
   plus every manifest, Dockerfile, and helper script. It is explicitly for
   learning, **not a production reference**.
@@ -81,8 +81,7 @@ render node, so exposing the GPU to a pod is a plain device request.
   don't need installing on the host. Details in
   [SETUP.md](SETUP.md#before-you-start-what-the-host-needs).
 - **Docker** and **k3s** (single-node) on the box.
-- **Tailscale**: a tailnet and an auth key. It is the Hub's only front door
-  by default.
+- **Tailscale**: a tailnet and an auth key. It is the Hub's only front door.
 - Recommended, for debugging: PyTorch working on the GPU on bare metal, via
   Stages 1-2 of [pytorch-gpu-bc250](https://github.com/mxreyer/pytorch-gpu-bc250).
 
