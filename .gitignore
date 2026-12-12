@@ -3,7 +3,6 @@
 /k8s/env.local
 /k8s/jupyterhub/30-configmap.yaml
 /k8s/jupyterhub/50-deployment.yaml
-/k8s/jupyterhub/70-ingress.yaml
 
 # Python / Jupyter
 __pycache__/

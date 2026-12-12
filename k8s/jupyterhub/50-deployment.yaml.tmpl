@@ -21,7 +21,7 @@ spec:
         # Roll the pod automatically when the config changes. Bump this by hand
         # (or `kubectl rollout restart`) after editing 30-configmap.yaml.tmpl or
         # 35-tailscale-serve.yaml.
-        config-revision: "7"
+        config-revision: "8"
     spec:
       # The identity from 10-rbac.yaml - grants the API calls KubeSpawner makes.
       serviceAccountName: hub
@@ -65,7 +65,8 @@ spec:
                   key: JUPYTERHUB_CRYPT_KEY
 
           ports:
-            - name: http           # public proxy
+            - name: http           # user-facing proxy; binds 127.0.0.1, so only the
+                                   # tailscale sidecar / port-forward reach it
               containerPort: 8000
             - name: api            # hub REST API (singleuser pods call back here)
               containerPort: 8081

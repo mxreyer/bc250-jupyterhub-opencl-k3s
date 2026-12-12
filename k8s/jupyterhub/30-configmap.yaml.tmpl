@@ -12,11 +12,15 @@ data:
     c = get_config()  # noqa: F821  (injected by jupyterhub at load time)
 
     # ── Hub / proxy network wiring ────────────────────────────────────────
-    # Internal listen address of the in-process configurable-http-proxy. The
-    # "hub" Service and the Ingress both point at this.
-    c.JupyterHub.bind_url = "http://0.0.0.0:8000"
+    # Listen address of the in-process configurable-http-proxy (the front door
+    # users talk to). Loopback only: the Tailscale sidecar shares this pod's
+    # network namespace and reaches it, as does `kubectl port-forward`; nothing
+    # else can - not other pods, not Traefik, not a LAN host that routes to the
+    # pod CIDR. This is what keeps the Hub tailnet-only.
+    c.JupyterHub.bind_url = "http://127.0.0.1:8000"
 
-    # External HTTPS URL, terminated by Tailscale Serve on the sidecar. With
+    # External HTTPS URL - the canonical address of the Hub - terminated by
+    # Tailscale Serve on the sidecar. With
     # this set, JupyterHub emits https:// redirects and Secure cookies even
     # though the request reaches it as plain HTTP from the sidecar (it shares
     # this pod's network namespace and proxies 127.0.0.1:8000 - see
