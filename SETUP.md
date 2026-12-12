@@ -2,8 +2,8 @@
 
 This walks through turning an AsRock BC-250 mining board into a machine that
 serves GPU-accelerated Jupyter notebooks from a single-node Kubernetes
-cluster, reachable on the LAN over HTTP and across a Tailscale tailnet over
-HTTPS.
+cluster, reachable **only across a Tailscale tailnet, over HTTPS**. There is
+no LAN front door: nothing on the box's LAN interface leads to the Hub.
 
 The main objective is **learning** Kubernetes by operating something
 real — everything is in plain, readable manifests, not a Helm chart.
@@ -50,8 +50,8 @@ to Kubernetes pods into a plain device request.
 
 ## Overview
 
-**Goal:** JupyterHub running as pods on a k3s cluster, reachable over the
-LAN and over Tailscale. A user signs up, an admin approves, and logging in
+**Goal:** JupyterHub running as pods on a k3s cluster, reachable over
+Tailscale and nowhere else. A user signs up, an admin approves, and logging in
 spawns a per-user notebook pod, with its own persistent disk, that runs
 PyTorch on the BC-250 GPU as an ordinary unprivileged pod. Idle servers are
 culled after an hour.
@@ -66,10 +66,9 @@ failure always points at the layer just added:
 | 3 | The notebook image reaches the GPU under plain Docker |
 | 4 | Kubernetes advertises the GPU as a schedulable resource |
 | 5 | *(reading)* what is in `k8s/jupyterhub/` and why |
-| 6 | JupyterHub deployed and answering on the LAN |
+| 6 | JupyterHub deployed and answering over Tailscale (HTTPS), and only there |
 | 7 | Logged in: a per-user pod with a persistent disk and idle culling |
 | 8 | That pod computes on the GPU |
-| 9 | Remote access over Tailscale |
 
 ## 1. Install k3s
 
@@ -79,7 +78,8 @@ curl -sfL https://get.k3s.io | sh -
 
 k3s is real, upstream-conformant Kubernetes in one binary. It ships CoreDNS,
 the **Traefik** ingress controller, a **local-path** storage provisioner, and
-`metrics-server`.
+`metrics-server`. This setup doesn't use Traefik (the Hub has no Ingress), but
+it's harmless to leave running for other apps on the box.
 
 ## 2. Build the two images
 
@@ -173,8 +173,7 @@ mismatch.
 | `35-tailscale-serve.yaml` | ConfigMap | `serve.json` for the Tailscale sidecar — tailnet `:443` → `127.0.0.1:8000` |
 | `40-pvc.yaml` | PVC | the Hub's SQLite state — user table *and* NativeAuthenticator credentials |
 | `50-deployment.yaml` | Deployment | one Hub pod: JupyterHub + its HTTP proxy + the culler + the Tailscale sidecar |
-| `60-service.yaml` | Service | stable in-cluster address — `:8000` public, `:8081` Hub API |
-| `70-ingress.yaml` | Ingress | tells Traefik: `hub.<LAN-IP>.sslip.io` → the Service |
+| `60-service.yaml` | Service | stable in-cluster address for the Hub API (`:8081`) only — `ClusterIP`, not reachable from the LAN |
 
 **Core concepts:**
 
@@ -183,26 +182,33 @@ mismatch.
   because it holds a `ReadWriteOnce` state PVC — never two Hub pods at once.
 - A pod's IP is disposable. A **Service** gives a fixed virtual IP and DNS
   name (`hub.jupyterhub.svc.cluster.local`) that tracks whichever pods match.
-- **Ingress.** The Service's IP is cluster-internal, so a LAN browser can't
-  reach it. An **Ingress** is a routing rule — "requests for this hostname
-  and path go to that Service" — enforced by an **ingress controller**:
-  Traefik, bundled with k3s, listening on the node's `:80`/`:443`. Our rule
-  sends `Host: hub.<LAN-IP>.sslip.io` → Service `hub` port 8000, so the path
-  is browser → Traefik → Service → Hub pod. The Hub API (`:8081`) is not
-  routed. There's no `tls:` block; HTTPS comes from the Tailscale sidecar.
-- **sslip.io** is a public DNS service that resolves any name with an IP
-  embedded in it to that IP: `hub.192.168.1.100.sslip.io` → `192.168.1.100`.
-  It gives us a real hostname with no local DNS, `/etc/hosts` edits or
-  bought domain. `render.sh` fills in `NODE_LAN_IP` from `k8s/env.local`.
-- **Why a hostname, not a plain IP.** Ingress rules route on the HTTP `Host`
-  header, and Kubernetes won't accept an IP in the `host:` field — it must be
-  a DNS name or omitted. Omitting it makes a catch-all that swallows all of
-  port 80, leaving no way to route a second app (e.g. Grafana) on the same
-  box. A name keeps the rule specific and the URL recognizable. Consequence:
-  `http://<LAN-IP>/` sends `Host: <LAN-IP>`, matches nothing, and Traefik
-  returns 404. Caveats of sslip.io: clients need internet DNS (and some
-  routers' DNS-rebinding protection blocks it); if the LAN IP changes,
-  re-render and re-apply (use a DHCP reservation).
+- **Tailnet-only, and how that is enforced.** Nothing in `k8s/jupyterhub/`
+  opens a port on the node: there is no Ingress, `NodePort`, `hostPort` or
+  `LoadBalancer`. The only way in is the Tailscale sidecar, which reaches the
+  Hub's proxy over the pod's own loopback. Two layers make that hold:
+  1. **The proxy binds `127.0.0.1`.** `c.JupyterHub.bind_url` is
+     `http://127.0.0.1:8000`. The sidecar shares the pod's network namespace,
+     so it connects; other pods, and a LAN host that adds a route to the pod
+     network, get *connection refused*.
+  2. **The proxy is not a Service port.** The `hub` Service publishes only
+     the Hub API (`:8081`, which user pods must call back to), and only as a
+     cluster-internal `ClusterIP`, and no Ingress routes to it. There is
+     nothing for an Ingress to point at even if someone wrote one.
+
+  k3s's Traefik still listens on the node's `:80`/`:443`, as it does by
+  default, but with no Ingress rule for the Hub it has no route to it and
+  answers `404`. It stays available for anything else you want to publish.
+
+  Why not also serve the LAN over plain HTTP? It would put passwords,
+  session cookies and notebook traffic on the LAN unencrypted, put the login
+  and signup pages in front of every LAN device (guests, IoT, anything
+  compromised) instead of only the tailnet devices your ACLs allow, and a
+  login here is arbitrary code execution on the box. Tailscale gives every
+  client HTTPS and device identity for free, so there is no LAN path.
+
+  Besides Traefik, what listens on the LAN is k3s itself (the API server on
+  `:6443`, the kubelet on `:10250`; both require authentication) and
+  whatever the host runs (e.g. `sshd`). Firewall those as you see fit.
 - **Persistent Hub state.** A **PersistentVolumeClaim** requests durable disk;
   k3s's `local-path` provisioner satisfies it with a directory on the node.
   `hub-state` holds the SQLite DB (user table + bcrypt credentials) and the
@@ -272,14 +278,16 @@ mismatch.
   reconnects as the **same** tailnet node; and
   `c.JupyterHub.public_url = "https://…ts.net/"` in the ConfigMap — without it
   the Hub sees plain HTTP from the sidecar, emits `http://` redirects, and the
-  login loops.
+  login loops. Because this sidecar is the only front door, it is required:
+  without it the Hub runs but nobody can reach it (except via
+  `kubectl port-forward` on the box itself, step 6).
 
 ## 6. Deploy JupyterHub
 
 ### Host-specific values
 
-The committed manifests carry `${NODE_LAN_IP}` / `${TS_*}` / `${HUB_ADMIN}`
-placeholders. Once, before applying anything:
+The committed manifests carry `${TS_*}` / `${HUB_ADMIN}` placeholders. Once,
+before applying anything:
 
 ```bash
 cp k8s/env.example k8s/env.local     # then edit env.local
@@ -302,12 +310,10 @@ sudo kubectl -n jupyterhub create secret generic hub-secrets \
   --from-literal=JUPYTERHUB_CRYPT_KEY=$(openssl rand -hex 32)
 ```
 
-The `tailscale` sidecar in `50-deployment.yaml` also needs a `tailscale-auth`
-Secret before you apply anything else. Kubernetes only adds a pod to a
-Service's endpoints once **every** container in it is Ready — so until this
-Secret exists, the `tailscale` container sits in `CreateContainerConfigError`,
-the Hub pod never reaches `Ready`, and Traefik returns a bare `503` for
-everyone, not just a degraded sidecar. Grab an auth key from [Settings →
+The `tailscale` sidecar in `50-deployment.yaml` — the Hub's only front
+door — needs a `tailscale-auth` Secret before you apply anything else. Until
+it exists, the `tailscale` container sits in `CreateContainerConfigError` and
+the Hub pod never reaches `Ready`. Grab an auth key from [Settings →
 Keys](https://login.tailscale.com/admin/settings/keys) → *Generate auth key*
 (a `tskey-auth-...` string) and create the Secret now:
 
@@ -318,10 +324,13 @@ sudo kubectl -n jupyterhub create secret generic tailscale-auth \
 
 (`34-tailscale-auth.example.txt` documents the same command, for reference —
 don't apply that file itself. See *Remote access over Tailscale* in step 5's
-Core concepts for what this Secret is used for.) If you'd rather skip
-Tailscale for now, comment out the `tailscale` container block in
-`50-deployment.yaml.tmpl` (then re-run
-`./k8s/render.sh`) instead — the Hub itself doesn't need it.
+Core concepts for what this Secret is used for.)
+
+Who on the tailnet may reach the Hub is decided by your **tailnet policy
+(ACLs)**, not by anything here. The node advertises `TS_TAG` (e.g.
+`tag:juphub`); grant `:443` on that tag only to the users or groups who
+should have notebooks. The default "allow all" policy lets every device on
+your tailnet reach it.
 
 ### Apply and verify
 
@@ -332,13 +341,41 @@ sudo kubectl apply -f k8s/jupyterhub/
 Verify:
 
 ```bash
-sudo kubectl -n jupyterhub get deploy,rs,pod,svc,ingress,pvc
-curl -s -o /dev/null -w '%{http_code}\n' http://hub.<LAN-IP>.sslip.io/hub/login   # 200 from the Hub
+sudo kubectl -n jupyterhub get deploy,rs,pod,svc,pvc   # hub pod 2/2 Ready
+sudo kubectl -n jupyterhub exec deploy/hub -c tailscale -- tailscale serve status
+curl -s -o /dev/null -w '%{http_code}\n' https://<TS_HOSTNAME>.<TS_TAILNET>/hub/login   # from a tailnet device: 200
 ```
+
+`serve status` shows `https://…ts.net →
+http://127.0.0.1:8000`; the curl returns `200` with a valid certificate.
+
+Then confirm it is **not** on the LAN. From another LAN machine (not on the
+tailnet, or with Tailscale switched off):
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' http://<LAN-IP>/hub/login   # 404 from Traefik, not the Hub
+```
+
+```bash
+curl -sS -m 5 http://<LAN-IP>:8000/hub/login   # refused or timeout: the proxy is not on the node's ports
+```
+
+**Break-glass access** (Tailscale down, auth key expired): from the box
+itself, `kubectl port-forward` tunnels through the Kubernetes API into the
+pod's loopback, so it works with the proxy bound to `127.0.0.1` and, bound to
+the box's own `localhost`, opens nothing on the LAN:
+
+```bash
+sudo kubectl -n jupyterhub port-forward deploy/hub 8000:8000
+```
+
+Then browse `http://localhost:8000` on the box (or over an SSH tunnel:
+`ssh -L 8000:localhost:8000 <box>`).
 
 ## 7. Log in
 
-Open `http://hub.<LAN-IP>.sslip.io/hub/login` and sign up as
+From a tailnet device, open `https://<TS_HOSTNAME>.<TS_TAILNET>/hub/login`
+and sign up as
 `${HUB_ADMIN}` — NativeAuthenticator auto-authorizes any username listed
 in `c.Authenticator.admin_users`, so that one account needs no separate
 approval. Log in and watch
@@ -348,7 +385,7 @@ sudo kubectl -n jupyterhub get pod -w
 ```
 
 create `jupyter-<you>`; in it, run `1 + 1`. If the kernel responds, the
-path browser → Traefik → Hub → proxy → singleuser pod works.
+path browser → Tailscale sidecar → proxy → singleuser pod works.
 
 > On Fedora, `firewall-cmd --reload` flushes and reinstalls firewalld's
 > nftables/iptables rules, wiping whatever k3s's CNI (flannel) had already set
@@ -393,19 +430,6 @@ pytorch-gpu-bc250 reports on bare metal. Confirm the pod's `securityContext`
 has no `privileged`, and `/dev/dri/` inside the pod contains only
 `renderD128`.
 
-## 9. Confirm Tailscale access
-
-Skip if you commented out the sidecar.
-
-```bash
-sudo kubectl -n jupyterhub exec deploy/hub -c tailscale -- tailscale serve status
-curl -s -o /dev/null -w '%{http_code}\n' https://<node>.<tailnet>.ts.net/hub/login
-```
-
-`serve status` shows `https://…ts.net → http://127.0.0.1:8000`; the curl
-returns `200` with a valid certificate. Log in from a tailnet device and run
-a cell.
-
 ## Done!
 
 That's the whole system: see [README.md](README.md#architecture-end-to-end)
@@ -444,9 +468,10 @@ day-to-day administration rarely touches `kubectl`:
 # everything at a glance
 sudo kubectl -n jupyterhub get pods,pvc
 
-# front doors
-#   LAN:     http://hub.<LAN-IP>.sslip.io
-#   tailnet: https://<node>.<tailnet>.ts.net
+# the only front door (tailnet)
+#   https://<TS_HOSTNAME>.<TS_TAILNET>
+# break-glass from the box itself, opens nothing on the LAN:
+#   sudo kubectl -n jupyterhub port-forward deploy/hub 8000:8000
 
 # user management (signup/approve/admin) — see "Managing users" above
 
@@ -461,6 +486,9 @@ sudo kubectl -n jupyterhub rollout restart deploy/hub
 # never clobbered)
 ./k8s/render.sh
 sudo kubectl apply -f k8s/device-plugin/ -f k8s/jupyterhub/
+
+# check the Hub is still tailnet-only: no ingress in its namespace
+sudo kubectl -n jupyterhub get ingress
 
 # GPU sanity from inside a running user pod
 sudo kubectl -n jupyterhub exec jupyter-<user> -- python /tmp/gpu-check.py

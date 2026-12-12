@@ -22,7 +22,6 @@ set -a
 . ./env.local
 set +a
 
-: "${NODE_LAN_IP:?set it in k8s/env.local}"
 : "${TS_HOSTNAME:?set it in k8s/env.local}"
 : "${TS_TAILNET:?set it in k8s/env.local}"
 : "${TS_TAG:?set it in k8s/env.local}"
@@ -31,7 +30,7 @@ set +a
 # Explicit allow-list: envsubst leaves every other $VAR / ${VAR} untouched
 # (e.g. ${TS_CERT_DOMAIN} in 35-tailscale-serve.yaml, os.environ[...] in the
 # hub config).
-subst='${NODE_LAN_IP} ${TS_HOSTNAME} ${TS_TAILNET} ${TS_TAG} ${HUB_ADMIN}'
+subst='${TS_HOSTNAME} ${TS_TAILNET} ${TS_TAG} ${HUB_ADMIN}'
 
 n=0
 while IFS= read -r -d '' tmpl; do
